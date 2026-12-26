@@ -1,0 +1,61 @@
+"""Agent 可调用的工具集合（LangChain @tool）。"""
+
+from decimal import Decimal
+
+from langchain_core.tools import tool
+
+from app.infra.database import AsyncSessionFactory
+from app.modules.product.schemas import ProductResponse
+from app.modules.product.service import ProductService
+
+
+@tool
+async def query_candidate_products(
+    categories: list[str],
+    premium_min: Decimal | None = None,
+    limit_per_category: int = 5,
+) -> list[dict]:
+    """根据险种和保费条件查询可用于推荐的候选保险产品。当用户咨询具体保险产品或需要保险产品推荐时使用。
+
+    Args:
+        categories: 产品分类列表，可选值为 medical、critical_illness、life、accident。
+        premium_min: 最低保费上限，可选参数，只返回最低保费小于该值的产品。
+        limit_per_category: 每个险种最多返回的产品数量，可选参数，默认 5。
+    """
+    # 工具不是 FastAPI 请求，没有依赖注入，需要自己创建数据库会话
+    async with AsyncSessionFactory() as session:
+        # 1. 初始化 service
+        service = ProductService(session)
+        # 2. 调用 service 查询候选产品（返回 ORM 对象列表）
+        products = await service.list_candidates(
+            categories=categories,
+            premium_min=premium_min,
+            limit_per_category=limit_per_category,
+        )
+    # 3. 转成纯 JSON 可序列化的 dict 返回给模型（Decimal 等类型按 JSON 规则转换）
+    return [ProductResponse.model_validate(product).model_dump(mode="json") for product in products]
+
+
+@tool
+async def query_product_clause(
+        query: str,
+        k: int,
+        product_id: int,
+) -> str:
+    """查询指定保险产品的条款内容。
+
+    Args:
+        query: 需要从保险条款中查询的问题。
+        product_id: 保险产品ID。
+    """
+    from app.rag import retriever
+
+    chunks = await retriever.retrieve(query, k, product_id)
+    if not chunks:
+        return "没有查询到相关保险条款。"
+
+    return "\n\n".join(
+        f"章节：{' > '.join(chunk.section_path)}\n"
+        f"内容：{chunk.content}"
+        for chunk in chunks
+    )
